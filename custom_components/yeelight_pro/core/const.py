@@ -5,6 +5,7 @@ CONF_GATEWAYS = 'gateways'
 CONF_PID = 'pid'
 
 SUPPORTED_DOMAINS = [
+    'fan',
     'button',
     'sensor',
     'switch',
@@ -13,6 +14,7 @@ SUPPORTED_DOMAINS = [
     'binary_sensor',
     'cover',
     'climate',
+    'select',
 ]
 
 PID_GATEWAY = 1

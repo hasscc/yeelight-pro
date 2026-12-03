@@ -1,241 +1,250 @@
+"""Yeelight Pro LAN v2.4: CRLF framing, push state and correlated replies."""
 import asyncio
-import logging
-import random
 import json
-from typing import Callable, Dict, Union, Optional
+import logging
 
-from .const import *
+from .const import PID_WIFI_PANEL
 from .device import XDevice, GatewayDevice, WifiPanelDevice
-from .converters.base import Converter
+from .protocol import validate_command
+from .cabinet import cabinet_endpoint_kind
 
 _LOGGER = logging.getLogger(__name__)
 MSG_SPLIT = b'\r\n'
+TOPOLOGY_METHODS = {'gateway_post.topology', 'device_post.topology', 'getway_post.topology'}
 
 
 class ProGateway:
-    host: str = None
-    port: int = 65443
-    device: "XDevice" = None
-
-    reader: Optional[asyncio.StreamReader] = None
-    writer: Optional[asyncio.StreamWriter] = None
-    main_task: Optional[asyncio.Task] = None
-
     def __init__(self, host: str, **options):
         self.host = host
-        self.pid = options.get('pid', 1)
+        self.port = options.get('port', 65443)
+        self.pid = int(options.get('pid', 1))
         self.hass = options.get('hass')
         self.timeout = options.get('timeout', 5)
-        self.keepalive = options.get('keepalive', 60)
+        # v2.4 p8: a full state snapshot is sent every ten minutes.
+        self.keepalive = options.get('keepalive', 660)
         self.entry_id = options.get('entry_id')
-        self.devices: Dict[str, "XDevice"] = {}
-        self.setups: Dict[str, Callable] = {}
+        self.devices = {}
+        self.setups = {}
+        self.rooms = {}
+        self.device = None
+        self.reader = self.writer = self.main_task = None
         self.log = options.get('logger', _LOGGER)
-        self._msgs: Dict[Union[int, str], asyncio.Future] = {}
+        self._msgs = {}
+        self._methods = {}
+        self._sequence = 0
+        self._connect_lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
+        self._ready = asyncio.Event()
 
-        self.log.debug('Gateway: %s, pid: %s', host, self.pid)
+    @property
+    def connected(self):
+        return self.writer is not None and not self.writer.is_closing()
 
-    def add_setup(self, domain: str, handler):
-        """Add hass entity setup function."""
-        if '.' in domain:
-            _, domain = domain.rsplit('.', 1)
-        self.setups[domain] = handler
-        self.log.debug('Setup %s added for %s', domain, self.host)
+    @staticmethod
+    def node_key(nid, nt=2):
+        # IDs are unique within a node type, not across all node types.
+        nid = int(nid)
+        return nid if int(nt) == 2 else (int(nt), nid)
 
-    async def setup_entity(self, domain: str, device: "XDevice", conv: "Converter"):
-        handler = self.setups.get(domain)
-        if handler:
+    def add_setup(self, domain, handler):
+        self.setups[domain.rsplit('.', 1)[-1]] = handler
+
+    async def setup_entity(self, domain, device, conv):
+        if handler := self.setups.get(domain):
             handler(device, conv)
-        else:
-            self.log.warning('Setup %s not ready for %s', domain, [device, conv])
 
-    async def add_device(self, device: "XDevice"):
-        if not device.hass:
-            device.hass = self.hass
-        if device.id not in self.devices:
-            self.devices[device.id] = device
+    async def add_device(self, device):
+        device.hass = device.hass or self.hass
+        key = self.node_key(device.id, device.nt) if isinstance(device.id, int) else device.id
+        self.devices.setdefault(key, device)
         if self not in device.gateways:
             device.gateways.append(self)
-
-        self.log.info('Setup device: %s', [device.unique_id, device.name, device])
-
-        # don't setup device from second gateway
-        if len(device.gateways) > 1:
-            return
-        await device.setup_entities()
+        if len(device.gateways) == 1:
+            await device.setup_entities()
 
     async def start(self):
-        self._msgs['ready'] = asyncio.get_event_loop().create_future()
         self.main_task = asyncio.create_task(self.run_forever())
         await self.ready()
 
     async def ready(self):
-        if not self.writer:
-            if not (fut := self._msgs.get('ready')):
-                return None
-            try:
-                await asyncio.wait_for(fut, self.timeout)
-            except asyncio.TimeoutError:
-                return None
-
-        await self.topology()
+        await asyncio.wait_for(self._ready.wait(), self.timeout)
 
     async def stop(self, *args):
-        if self.main_task and not self.main_task.cancelled():
+        if self.main_task:
             self.main_task.cancel()
-
+            await asyncio.gather(self.main_task, return_exceptions=True)
+            self.main_task = None
+        await self._disconnect()
         for device in self.devices.values():
             if self in device.gateways:
                 device.gateways.remove(self)
 
-    async def run_forever(self):
-        """Main thread loop."""
-        while True:
+    async def _disconnect(self):
+        writer, self.writer = self.writer, None
+        self.reader = None
+        self._ready.clear()
+        if writer:
+            writer.close()
             try:
-                if not await self.connect():
-                    await asyncio.sleep(30)
-                    continue
-                await self.readline()
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                self.log.error('Main loop error: %s', [type(exc), exc], exc_info=exc)
-        self.log.debug('Stop main loop')
+                await writer.wait_closed()
+            except (OSError, ConnectionError):
+                pass
+        for future in self._msgs.values():
+            if not future.done():
+                future.set_exception(ConnectionError('Yeelight Pro connection closed'))
+        for device in self.devices.values():
+            device.prop['o'] = False
+            device.observed_props.clear()
+            device.update({'available': False, 'connection': False})
+
+    async def run_forever(self):
+        try:
+            while True:
+                try:
+                    if not await self.connect():
+                        await asyncio.sleep(30)
+                        continue
+                    await self.topology()
+                    if self.pid != PID_WIFI_PANEL:
+                        for method in ('node', 'group', 'room', 'scene'):
+                            await self.send('gateway_get.' + method, wait_result=False, params={'id': 0})
+                    while self.connected:
+                        await self.readline()
+                except (OSError, TimeoutError, ValueError, ConnectionError, asyncio.IncompleteReadError):
+                    self.log.warning('Yeelight Pro connection lost; reconnecting')
+                finally:
+                    await self._disconnect()
+                await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            pass
 
     async def connect(self):
-        try:
-            res = await asyncio.wait_for(self._connect(), self.timeout)
-        except (ConnectionError, Exception) as exc:
-            res = False
-            self.log.error('Gateway connect error: %s', [self.host, type(exc), exc])
-        return res
-
-    async def _connect(self):
-        if not self.writer:
-            self.log.debug('Connect gateway: %s', self.host)
-            self.reader, self.writer = await asyncio.open_connection(self.host, self.port)
-            if not self.writer:
+        async with self._connect_lock:
+            if self.connected:
+                return True
+            try:
+                self.reader, self.writer = await asyncio.wait_for(
+                    asyncio.open_connection(self.host, self.port, limit=1024 * 1024), self.timeout)
+            except (OSError, TimeoutError):
                 return False
-            if fut := self._msgs.get('ready'):
-                fut.set_result(True)
-                del self._msgs['ready']
-        return True
+            self._ready.set()
+            return True
 
     async def check_available(self):
+        """Probe only; a config-flow check must not leave a TCP session open."""
         try:
-            await asyncio.wait_for(self._connect(), self.timeout)
-        except Exception as exc:
-            self.log.error('Gateway connect error')
+            if not await self.connect():
+                return ConnectionError('Cannot connect; enable LAN control in the Yeelight Pro app')
+            await self.topology()
+            line = await asyncio.wait_for(self.reader.readuntil(MSG_SPLIT), self.timeout)
+            message = json.loads(line)
+            if not isinstance(message, dict) or not isinstance(message.get('nodes'), list):
+                return ValueError('Gateway did not return a topology message')
+        except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError) as exc:
             return exc
+        finally:
+            await self._disconnect()
         return None
 
     async def readline(self):
-        msg = b''
-        while True:
-            try:
-                buf = await self.reader.readline()
-            except (ConnectionError, BrokenPipeError, Exception) as exc:
-                buf = None
-                if isinstance(exc, (ConnectionError, BrokenPipeError)):
-                    try:
-                        self.writer.close()
-                        await self.writer.wait_closed()
-                    except (BrokenPipeError, Exception) as ce:
-                        self.log.error('Connection close error: %s', [type(ce), ce])
-                    self.writer = None
-                self.log.error('Readline error: %s', [type(exc), exc])
-                await asyncio.sleep(self.timeout - 0.1)
-            if not buf:
-                break
-            msg += buf
-            if buf[-2:] == MSG_SPLIT:
-                await self.on_message(msg)
-                break
-        return msg
+        line = await asyncio.wait_for(self.reader.readuntil(MSG_SPLIT), self.keepalive)
+        try:
+            await self.on_message(line)
+        except (json.JSONDecodeError, UnicodeError):
+            self.log.warning('Ignoring malformed Yeelight Pro JSON frame')
+        return line
 
     async def on_message(self, msg):
-        dat = json.loads(msg.decode()) or {}
-        cmd = dat.get('method')
-        cid = cmd if cmd == 'gateway_post.topology' else dat.get('id')
+        dat = json.loads(msg) if isinstance(msg, (str, bytes)) else msg
+        if not isinstance(dat, dict):
+            return
+        cmd, cid = dat.get('method'), dat.get('id')
+        topology = cmd in TOPOLOGY_METHODS
+        if topology and cid not in self._msgs:
+            cid = next((key for key, value in self._methods.items() if value.endswith('_get.topology')), cid)
+
+        if not self.device and (topology or (self.pid != PID_WIFI_PANEL and dat.get('nodes'))):
+            nodes = dat.get('nodes') or []
+            self.device = (WifiPanelDevice(nodes[0]) if self.pid == PID_WIFI_PANEL and nodes
+                           else GatewayDevice(self))
+            await self.add_device(self.device)
+            self.device.update({'connection': self.connected})
+
         nodes = dat.get('nodes') or []
-        if ack := self._msgs.get(cid):
-            ack.set_result(dat)
-        else:
-            self.log.info('Gateway message: %s', [cid, dat])
-
-        if is_topology := cmd in ['gateway_post.topology']:
-            if not self.device:
-                self.device = GatewayDevice(self)
-                await self.add_device(self.device)
-
-        if not nodes and 'params' in dat:
-            nodes = [dat['params']]
-
-        for node in nodes:
-            if not (nid := node.get('id')):
+        if cmd == 'device_post.event':
+            nodes = [dat['params']] if isinstance(dat.get('params'), dict) else nodes
+        for node in nodes + (dat.get('groups') or []):
+            if not isinstance(node, dict) or node.get('id') is None:
                 continue
-            if is_topology:
-                # node list
-                await XDevice.from_node(self, node)
-            if cmd in ['getway_post.topology'] and not self.device:
-                # wifi full screen panel
-                self.device = WifiPanelDevice(node)
-                await self.add_device(self.device)
-            if not (dvc := self.devices.get(nid)):
-                self.log.warning('Device not found: %s', node)
+            nt = node.get('nt', 4 if 'groups' in dat else 2)
+            key = self.node_key(node['id'], nt)
+            device = self.devices.get(key)
+            # The verified cabinet omits virtual endpoints from topology/get.node.
+            # Admit only its exact product/channel/type/property contract.
+            cabinet_push = (cmd == 'gateway_post.prop' and
+                            cabinet_endpoint_kind(node, require_value=True))
+            if topology or (not device and (cabinet_push or
+                    (cmd is None and ('type' in node or 'pt' in node)))):
+                if self.pid == PID_WIFI_PANEL:
+                    device = self.device
+                else:
+                    device = await XDevice.from_node(self, dict(node, nt=nt))
+            if not device:
                 continue
-            if cmd in ['gateway_post.prop', 'device_post.prop']:
-                # node prop
-                await dvc.prop_changed(node)
-            if cmd in ['gateway_post.event', 'device_post.event']:
-                # node event
-                await dvc.event_fired(node)
+            if cmd in ('gateway_post.event', 'device_post.event'):
+                await device.event_fired(node)
+            elif 'params' in node or 'o' in node or 'fv' in node:
+                await device.prop_changed(node)
+
+        for room in dat.get('rooms') or []:
+            self.rooms[int(room['id'])] = room
+        if isinstance(self.device, GatewayDevice):
+            for scene in dat.get('scenes') or []:
+                await self.device.add_scene(scene)
+
+        if future := self._msgs.get(cid):
+            if not future.done():
+                if dat.get('result') == 'error':
+                    future.set_exception(ValueError('Yeelight Pro gateway rejected the command'))
+                else:
+                    future.set_result(dat)
 
     async def send(self, method, wait_result=True, **kwargs):
-        if not self.writer:
-            await self.connect()
-        if method == 'gateway_get.topology':
-            cid = 'gateway_post.topology'
-        else:
-            cid = random.randint(1_000_000_000, 2_147_483_647)
-        fut = None
-        if wait_result:
-            fut = asyncio.get_event_loop().create_future()
-            self._msgs[cid] = fut
-
-        dat = {
-            'id': cid,
-            'method': method,
-            **kwargs,
-        }
-        self.log.info('Send command: %s', dat)
-        self.writer.write(json.dumps(dat).encode() + MSG_SPLIT)
-        await self.writer.drain()
-
-        if not fut:
-            return None
+        validate_command(method, kwargs)
+        if self.main_task and not self.connected:
+            raise ConnectionError('Yeelight Pro gateway is reconnecting; command not replayed')
+        if not self.connected and not await self.connect():
+            raise ConnectionError('Yeelight Pro gateway unavailable')
+        self._sequence = self._sequence % 2_147_483_647 + 1
+        cid = self._sequence
+        future = asyncio.get_running_loop().create_future() if wait_result else None
+        if future is not None:
+            self._msgs[cid], self._methods[cid] = future, method
+        dat = {'id': cid, 'method': method, **kwargs}
         try:
-            await asyncio.wait_for(fut, self.timeout)
-        except asyncio.TimeoutError:
+            async with self._write_lock:
+                self.writer.write(json.dumps(dat, ensure_ascii=False).encode() + MSG_SPLIT)
+                await self.writer.drain()
+            if future is not None:
+                return await asyncio.wait_for(future, self.timeout)
             return None
         finally:
-            del self._msgs[cid]
-        res = fut.result()
-        return res
+            self._msgs.pop(cid, None)
+            self._methods.pop(cid, None)
 
     async def topology(self, wait_result=False):
-        cmd = 'device_get.topology' if self.pid == PID_WIFI_PANEL else 'gateway_get.topology'
-        await self.send(cmd, wait_result=wait_result)
+        method = 'device_get.topology' if self.pid == PID_WIFI_PANEL else 'gateway_get.topology'
+        return await self.send(method, wait_result=wait_result)
 
     async def get_node(self, nid=0, wait_result=True):
-        cmd = 'device_get.node' if self.pid == PID_WIFI_PANEL else 'gateway_get.node'
-        return await self.send(cmd, params={'id': nid}, wait_result=wait_result)
+        return await self.send('gateway_get.node', params={'id': nid}, wait_result=wait_result)
+
+    async def get_group(self, gid=0, wait_result=True):
+        return await self.send('gateway_get.group', params={'id': gid}, wait_result=wait_result)
 
     async def get_room(self, rid=0, wait_result=True):
         return await self.send('gateway_get.room', params={'id': rid}, wait_result=wait_result)
 
     async def get_scene(self, rid=0, wait_result=True):
-        res = await self.send('gateway_get.scene', params={'id': rid}, wait_result=wait_result)
-        if res:
-            res = res.get('scenes', [])
-        return res
+        result = await self.send('gateway_get.scene', params={'id': rid}, wait_result=wait_result)
+        return result.get('scenes', []) if result else result
