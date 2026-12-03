@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3 - 2026-12-03
+
+- Return `True` from `async_remove_config_entry_device` so Home Assistant
+  completes device removal cleanly instead of raising a false rejection error.
+
 ## 0.1.2 - 2026-11-19
 
 - Fix E-series smart low-voltage cabinet (E 系列智能弱电箱) fan appearing off

@@ -109,9 +109,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return unload_ok
 
 
-async def async_remove_config_entry_device(hass: HomeAssistant, entry: ConfigEntry, device: dr.DeviceEntry):
-    """Supported from Hass v2022.3"""
-    dr.async_get(hass).async_remove_device(device.id)
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device: dr.DeviceEntry
+) -> bool:
+    """Supported from Hass v2022.3."""
+    return True
 
 
 async def async_add_setuper(hass: HomeAssistant, config, domain, setuper):

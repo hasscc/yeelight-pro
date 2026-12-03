@@ -412,6 +412,11 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         await d.prop_changed({'params': {'p': False}})
         self.assertTrue(entity.available)
 
+    async def test_remove_config_entry_device_returns_true(self):
+        from custom_components.yeelight_pro import async_remove_config_entry_device
+
+        self.assertTrue(await async_remove_config_entry_device(None, None, SimpleNamespace(id='dev1')))
+
 
 if __name__ == '__main__':
     unittest.main()
