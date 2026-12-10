@@ -21,6 +21,7 @@ from custom_components.yeelight_pro.sensor import XSensorEntity
 from custom_components.yeelight_pro.core.cabinet import CABINET_PID
 from homeassistant.components.fan import FanEntityFeature
 from homeassistant.components.light import ColorMode
+from homeassistant.exceptions import HomeAssistantError
 
 
 class DeviceTests(unittest.IsolatedAsyncioTestCase):
@@ -350,6 +351,11 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
     async def test_config_probe_closes_connection(self):
         self.assertIsNone(await self.g.check_available())
         self.assertFalse(self.g.connected)
+
+    async def test_command_during_reconnect_raises_user_error(self):
+        self.g.main_task = asyncio.create_task(asyncio.sleep(3600))
+        with self.assertRaises(HomeAssistantError):
+            await self.g.send('gateway_set.prop', nodes=[{'id': 42, 'nt': 2, 'set': {'p': True}}])
 
     async def test_connection_flag_restored_on_reconnect(self):
         await self.g.connect()

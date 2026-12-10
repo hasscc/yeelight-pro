@@ -3,6 +3,8 @@ import asyncio
 import json
 import logging
 
+from homeassistant.exceptions import HomeAssistantError
+
 from .const import PID_WIFI_PANEL
 from .device import XDevice, GatewayDevice, WifiPanelDevice
 from .protocol import validate_command
@@ -215,9 +217,9 @@ class ProGateway:
     async def send(self, method, wait_result=True, **kwargs):
         validate_command(method, kwargs)
         if self.main_task and not self.connected:
-            raise ConnectionError('Yeelight Pro gateway is reconnecting; command not replayed')
+            raise HomeAssistantError('Yeelight Pro gateway is reconnecting; command not sent')
         if not self.connected and not await self.connect():
-            raise ConnectionError('Yeelight Pro gateway unavailable')
+            raise HomeAssistantError('Yeelight Pro gateway unavailable')
         self._sequence = self._sequence % 2_147_483_647 + 1
         cid = self._sequence
         future = asyncio.get_running_loop().create_future() if wait_result else None
@@ -231,6 +233,8 @@ class ProGateway:
             if future is not None:
                 return await asyncio.wait_for(future, self.timeout)
             return None
+        except ConnectionError as exc:
+            raise HomeAssistantError('Yeelight Pro gateway connection lost; command not sent') from exc
         finally:
             self._msgs.pop(cid, None)
             self._methods.pop(cid, None)
