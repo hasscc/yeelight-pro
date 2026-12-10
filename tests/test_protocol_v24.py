@@ -19,6 +19,8 @@ from custom_components.yeelight_pro.select import XSelectEntity
 from custom_components.yeelight_pro.fan import XFanEntity
 from custom_components.yeelight_pro.sensor import XSensorEntity
 from custom_components.yeelight_pro.core.cabinet import CABINET_PID
+from custom_components.yeelight_pro.core.const import CONF_GATEWAYS, DOMAIN
+from custom_components.yeelight_pro.binary_sensor import XBinarySensorEntity
 from homeassistant.components.fan import FanEntityFeature
 from homeassistant.components.light import ColorMode
 from homeassistant.exceptions import HomeAssistantError
@@ -357,6 +359,38 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HomeAssistantError):
             await self.g.send('gateway_set.prop', nodes=[{'id': 42, 'nt': 2, 'set': {'p': True}}])
 
+    async def test_send_after_session_teardown_does_not_crash(self):
+        async def fake_connect():
+            return True
+        self.g.connect = fake_connect
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await self.g.send('gateway_set.prop', nodes=[{'id': 42, 'nt': 2, 'set': {'p': True}}])
+        self.assertIn('not sent', str(ctx.exception))
+
+    async def test_lost_ack_reports_unknown_result(self):
+        await self.g.start()
+        self.respond = False
+        task = asyncio.create_task(self.g.send(
+            'gateway_set.prop', nodes=[{'id': 42, 'nt': 2, 'set': {'p': True}}]))
+        await asyncio.sleep(0.1)
+        await self.g._disconnect()
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await task
+        self.assertIn('result unknown', str(ctx.exception))
+
+    async def test_connection_sensor_reads_live_state(self):
+        await self.g.on_message({'method': 'gateway_post.topology', 'nodes': []})
+        entity = XBinarySensorEntity(self.g.device, self.g.device.converters['connection'])
+        self.g.writer = SimpleNamespace(is_closing=lambda: False)
+        self.assertTrue(entity.is_on)
+        self.g.writer = None
+        self.assertFalse(entity.is_on)
+
+    async def test_malformed_node_id_is_ignored(self):
+        await self.g.on_message({'method': 'gateway_post.topology', 'nodes': [
+            {'id': 'not-a-number', 'nt': 2, 'type': 3}]})
+        self.assertEqual(len(self.g.devices), 1)  # gateway only
+
     async def test_connection_flag_restored_on_reconnect(self):
         await self.g.connect()
         await self.g.on_message({'method': 'gateway_post.topology', 'nodes': []})
@@ -457,7 +491,10 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
     async def test_remove_config_entry_device_returns_true(self):
         from custom_components.yeelight_pro import async_remove_config_entry_device
 
-        self.assertTrue(await async_remove_config_entry_device(None, None, SimpleNamespace(id='dev1')))
+        self.g.device_registry_id = 'dev1'
+        hass = SimpleNamespace(data={DOMAIN: {CONF_GATEWAYS: {'entry': self.g}}})
+        self.assertTrue(await async_remove_config_entry_device(hass, None, SimpleNamespace(id='dev1')))
+        self.assertIsNone(self.g.device_registry_id)
 
 
 if __name__ == '__main__':

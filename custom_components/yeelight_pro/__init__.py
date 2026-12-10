@@ -113,6 +113,10 @@ async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: ConfigEntry, device: dr.DeviceEntry
 ) -> bool:
     """Supported from Hass v2022.3."""
+    for gateway in hass.data.get(DOMAIN, {}).get(CONF_GATEWAYS, {}).values():
+        if getattr(gateway, 'device_registry_id', None) == device.id:
+            # Do not hand a removed parent to devices discovered later.
+            gateway.device_registry_id = None
     return True
 
 

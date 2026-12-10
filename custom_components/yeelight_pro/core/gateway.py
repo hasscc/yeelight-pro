@@ -112,9 +112,12 @@ class ProGateway:
                             await self.send('gateway_get.' + method, wait_result=False, params={'id': 0})
                     while self.connected:
                         await self.readline()
-                except Exception as exc:
-                    # A malformed push must not kill the session permanently.
+                except (OSError, TimeoutError, ValueError, ConnectionError,
+                        asyncio.IncompleteReadError, HomeAssistantError) as exc:
                     self.log.warning('Yeelight Pro connection lost; reconnecting: %s', exc)
+                except Exception:
+                    # Keep the session alive, but surface a stack for real bugs.
+                    self.log.exception('Unexpected error in Yeelight Pro session; reconnecting')
                 finally:
                     await self._disconnect()
                 await asyncio.sleep(5)
@@ -145,7 +148,8 @@ class ProGateway:
             message = json.loads(line)
             if not isinstance(message, dict) or not isinstance(message.get('nodes'), list):
                 return ValueError('Gateway did not return a topology message')
-        except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError) as exc:
+        except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError,
+                HomeAssistantError) as exc:
             return exc
         finally:
             await self._disconnect()
@@ -182,7 +186,10 @@ class ProGateway:
             if not isinstance(node, dict) or node.get('id') is None:
                 continue
             nt = node.get('nt', 4 if 'groups' in dat else 2)
-            key = self.node_key(node['id'], nt)
+            try:
+                key = self.node_key(node['id'], nt)
+            except (TypeError, ValueError):
+                continue
             device = self.devices.get(key)
             # The verified cabinet omits virtual endpoints from topology/get.node.
             # Admit only its exact product/channel/type/property contract.
@@ -226,15 +233,27 @@ class ProGateway:
         if future is not None:
             self._msgs[cid], self._methods[cid] = future, method
         dat = {'id': cid, 'method': method, **kwargs}
+        sent = False
         try:
             async with self._write_lock:
-                self.writer.write(json.dumps(dat, ensure_ascii=False).encode() + MSG_SPLIT)
-                await self.writer.drain()
+                # The session may have been torn down while waiting for the lock.
+                writer = self.writer
+                if writer is None or writer.is_closing():
+                    raise HomeAssistantError('Yeelight Pro gateway is reconnecting; command not sent')
+                writer.write(json.dumps(dat, ensure_ascii=False).encode() + MSG_SPLIT)
+                sent = True
+                await writer.drain()
             if future is not None:
-                return await asyncio.wait_for(future, self.timeout)
+                try:
+                    return await asyncio.wait_for(future, self.timeout)
+                except ConnectionError as exc:
+                    raise HomeAssistantError(
+                        'Yeelight Pro connection lost; command result unknown') from exc
             return None
         except ConnectionError as exc:
-            raise HomeAssistantError('Yeelight Pro gateway connection lost; command not sent') from exc
+            raise HomeAssistantError(
+                'Yeelight Pro connection lost; command result unknown' if sent
+                else 'Yeelight Pro connection lost; command not sent') from exc
         finally:
             self._msgs.pop(cid, None)
             self._methods.pop(cid, None)

@@ -42,6 +42,15 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
 
 class XBinarySensorEntity(XEntity, BinarySensorEntity, RestoreEntity):
 
+    @property
+    def is_on(self):
+        # Restoring a stale state may overwrite the value pushed before this
+        # entity was added, so the connection sensor reads live state instead.
+        if self._name == 'connection':
+            gateway = self.device.gateway
+            return bool(gateway and gateway.connected)
+        return self._attr_is_on
+
     @callback
     def async_set_state(self, data: dict):
         super().async_set_state(data)
