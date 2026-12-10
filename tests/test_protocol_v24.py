@@ -303,6 +303,12 @@ class ValidationTests(unittest.TestCase):
             validate_property('ct', '-1/0', relative=True)
         validate_command('gateway_set.event', {'nodes': [{'id': 42, 'nt': 2, 'value': 'panel.click', 'params': {'key': 3}}]})
 
+    def test_node_queries_for_both_gateway_kinds(self):
+        validate_command('device_get.node', {'params': {'id': 1}})
+        validate_command('device_get.topology', {})
+        with self.assertRaises(ValueError):
+            validate_command('device_get.prop', {})
+
 
 class GatewayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -385,6 +391,19 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         await self.g.on_message({'method': 'device_post.prop', 'nodes': [{'id': 71, 'nt': 2, 'params': {'1-p': False}}]})
         self.assertEqual(len(self.g.devices), 1)
         self.assertFalse(self.g.device.prop_params['1-p'])
+
+    async def test_node_query_uses_panel_prefix(self):
+        self.g.pid = 2
+        sent = []
+        async def send(method, **kwargs):
+            sent.append(method)
+            return None
+        self.g.send = send
+        await self.g.get_node(71, wait_result=False)
+        self.assertEqual(sent, ['device_get.node'])
+        self.g.pid = 1
+        await self.g.get_node(71, wait_result=False)
+        self.assertEqual(sent[-1], 'gateway_get.node')
 
     async def test_disconnect_marks_offline_and_fails_pending(self):
         await self.g.on_message({'method': 'gateway_post.topology', 'nodes': [{'id': 42, 'nt': 2, 'type': 3}]})

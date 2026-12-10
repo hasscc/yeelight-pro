@@ -298,7 +298,7 @@ class XDevice:
     async def get_node(self):
         if not self.gateway:
             return None
-        return await self.gateway.send('gateway_get.node', params={'id': self.id})
+        return await self.gateway.get_node(self.id)
 
     async def set_prop(self, **kwargs):
         if not self.gateway:

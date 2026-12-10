@@ -240,7 +240,8 @@ class ProGateway:
         return await self.send(method, wait_result=wait_result)
 
     async def get_node(self, nid=0, wait_result=True):
-        return await self.send('gateway_get.node', params={'id': nid}, wait_result=wait_result)
+        method = 'device_get.node' if self.pid == PID_WIFI_PANEL else 'gateway_get.node'
+        return await self.send(method, params={'id': nid}, wait_result=wait_result)
 
     async def get_group(self, gid=0, wait_result=True):
         return await self.send('gateway_get.group', params={'id': gid}, wait_result=wait_result)

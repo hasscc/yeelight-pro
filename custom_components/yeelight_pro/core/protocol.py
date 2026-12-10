@@ -42,7 +42,8 @@ def validate_property(key, value, relative=False):
 def validate_command(method, payload):
     if method not in {'gateway_set.prop', 'device_set.prop', 'gateway_set.event'}:
         if method not in {'gateway_get.topology', 'gateway_get.node', 'gateway_get.group',
-                          'gateway_get.room', 'gateway_get.scene', 'device_get.topology'}:
+                          'gateway_get.room', 'gateway_get.scene', 'device_get.topology',
+                          'device_get.node'}:
             raise ValueError('Undocumented LAN command')
         return
     for node in payload.get('nodes', []):
