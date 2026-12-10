@@ -1,4 +1,4 @@
-name: LAN protocol tests
+name: Yeelight Pro tests
 on:
   push:
   pull_request:
@@ -10,8 +10,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test against Home Assistant 2026.11.2
-        run: >-
-          docker run --rm --entrypoint python
-          -v "$GITHUB_WORKSPACE:/work" -w /work
-          ghcr.io/home-assistant/home-assistant:2026.11.2
-          -m unittest discover -s tests -p test_protocol_v24.py -v
+        run: |
+          docker run --rm --entrypoint sh \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            ghcr.io/home-assistant/home-assistant:2026.11.2 -c '
+              set -e
+              python -m pip install -q pytest
+              python -m pytest tests -q
+              python -m json.tool custom_components/yeelight_pro/manifest.json > /dev/null
+            '
