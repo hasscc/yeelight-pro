@@ -1,7 +1,7 @@
 # Yeelight Pro for Home Assistant - maintenance fork
 
 基于 [hasscc/yeelight-pro](https://github.com/hasscc/yeelight-pro) 的维护分支。
-当前版本 **0.1.2**，按用户提供的局域网协议 **v2.4 (2025-07-04)** 适配，
+按用户提供的局域网协议 **v2.4 (2025-07-04)** 适配，
 并新增 **E 系列智能弱电箱** 的实测扩展支持。
 保留 `yeelight_pro` 域及原有 Mesh 单设备实体唯一标识。
 
