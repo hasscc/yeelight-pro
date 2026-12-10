@@ -1,5 +1,15 @@
 # Changelog
 
+## Breaking changes
+
+- Mesh group entities (`nt=4`) now include the node type in their unique ID to
+  avoid collisions with individual devices sharing the same numeric ID.
+  `light.yp3_<id>_light` becomes `light.yp4_3_<id>_light`, and
+  `number.yp3_<id>_delayoff` becomes `number.yp4_3_<id>_delayoff`.
+  Individual devices (`nt=2`) keep their existing entity IDs.
+  Update automations/scripts/dashboards that reference old group IDs, or delete
+  the orphaned old entities and rename the new ones back to the old IDs.
+
 ## 0.1.3 - 2026-12-03
 
 - Return `True` from `async_remove_config_entry_device` so Home Assistant
