@@ -62,6 +62,14 @@ class DeviceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(d.id, nid)
         self.assertEqual(len(self.g.devices), 6)
 
+    async def test_online_flag_accepts_zero_one(self):
+        d = await self.device(3)
+        self.assertTrue(d.decode({'o': 1})['available'])
+        d.prop['o'] = 1
+        self.assertIs(d.online, True)
+        d.prop['o'] = 0
+        self.assertIs(d.online, False)
+
     async def test_node_and_mesh_group_same_id(self):
         d = await self.device(3)
         group = await self.device(3, nt=4)
@@ -336,6 +344,15 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
     async def test_config_probe_closes_connection(self):
         self.assertIsNone(await self.g.check_available())
         self.assertFalse(self.g.connected)
+
+    async def test_connection_flag_restored_on_reconnect(self):
+        await self.g.connect()
+        await self.g.on_message({'method': 'gateway_post.topology', 'nodes': []})
+        updates = []
+        self.g.device.update = updates.append
+        await self.g._disconnect()
+        await self.g.connect()
+        self.assertEqual(updates[-1], {'connection': True})
 
     async def test_numeric_ids_and_concurrent_ack_correlation(self):
         await self.g.start()

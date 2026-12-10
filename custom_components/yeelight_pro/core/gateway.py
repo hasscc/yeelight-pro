@@ -110,8 +110,9 @@ class ProGateway:
                             await self.send('gateway_get.' + method, wait_result=False, params={'id': 0})
                     while self.connected:
                         await self.readline()
-                except (OSError, TimeoutError, ValueError, ConnectionError, asyncio.IncompleteReadError):
-                    self.log.warning('Yeelight Pro connection lost; reconnecting')
+                except Exception as exc:
+                    # A malformed push must not kill the session permanently.
+                    self.log.warning('Yeelight Pro connection lost; reconnecting: %s', exc)
                 finally:
                     await self._disconnect()
                 await asyncio.sleep(5)
@@ -128,6 +129,8 @@ class ProGateway:
             except (OSError, TimeoutError):
                 return False
             self._ready.set()
+            if self.device:
+                self.device.update({'connection': True})
             return True
 
     async def check_available(self):

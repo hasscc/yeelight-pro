@@ -66,6 +66,11 @@ DEVICE_TYPE_LIGHTS = [
 ]
 
 
+def is_online(value) -> bool:
+    """Normalize the protocol `o` flag; gateways may report bool or 0/1."""
+    return value is True or (isinstance(value, int) and not isinstance(value, bool) and value > 0)
+
+
 class XDevice:
     hass: "HomeAssistant" = None
     converters: Dict[str, Converter] = None
@@ -195,7 +200,7 @@ class XDevice:
 
     @property
     def online(self):
-        return self.prop.get('o')
+        return is_online(self.prop.get('o'))
 
     @property
     def firmware_version(self):
@@ -236,7 +241,7 @@ class XDevice:
         """Decode device props for HA."""
         payload = {}
         if 'o' in value:
-            payload['available'] = value['o'] is True
+            payload['available'] = is_online(value['o'])
         for conv in self.converters.values():
             prop = conv.prop or conv.attr
             data = value
