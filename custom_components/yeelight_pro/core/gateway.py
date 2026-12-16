@@ -22,8 +22,7 @@ class ProGateway:
         self.pid = int(options.get('pid', 1))
         self.hass = options.get('hass')
         self.timeout = options.get('timeout', 5)
-        # v2.4 p8: a full state snapshot is sent every ten minutes.
-        self.keepalive = options.get('keepalive', 660)
+        self.keepalive = options.get('keepalive')
         self.entry_id = options.get('entry_id')
         self.devices = {}
         self.setups = {}
@@ -156,7 +155,10 @@ class ProGateway:
         return None
 
     async def readline(self):
-        line = await asyncio.wait_for(self.reader.readuntil(MSG_SPLIT), self.keepalive)
+        if self.keepalive:
+            line = await asyncio.wait_for(self.reader.readuntil(MSG_SPLIT), self.keepalive)
+        else:
+            line = await self.reader.readuntil(MSG_SPLIT)
         try:
             await self.on_message(line)
         except (json.JSONDecodeError, UnicodeError):

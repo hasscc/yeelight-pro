@@ -521,6 +521,16 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await async_remove_config_entry_device(hass, None, SimpleNamespace(id='dev1')))
         self.assertIsNone(self.g.device_registry_id)
 
+    async def test_readline_has_no_default_idle_keepalive_timeout(self):
+        self.assertIsNone(self.g.keepalive)
+        await self.g.connect()
+        task = asyncio.create_task(self.g.readline())
+        await asyncio.sleep(0.05)
+        self.assertFalse(task.done())
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
 
 if __name__ == '__main__':
     unittest.main()
