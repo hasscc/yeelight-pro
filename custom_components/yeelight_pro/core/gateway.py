@@ -209,7 +209,12 @@ class ProGateway:
                 await device.prop_changed(node)
 
         for room in dat.get('rooms') or []:
-            self.rooms[int(room['id'])] = room
+            if not isinstance(room, dict) or room.get('id') is None:
+                continue
+            try:
+                self.rooms[int(room['id'])] = room
+            except (TypeError, ValueError):
+                continue
         if isinstance(self.device, GatewayDevice):
             for scene in dat.get('scenes') or []:
                 await self.device.add_scene(scene)
@@ -230,8 +235,6 @@ class ProGateway:
         self._sequence = self._sequence % 2_147_483_647 + 1
         cid = self._sequence
         future = asyncio.get_running_loop().create_future() if wait_result else None
-        if future is not None:
-            self._msgs[cid], self._methods[cid] = future, method
         dat = {'id': cid, 'method': method, **kwargs}
         sent = False
         try:
@@ -240,6 +243,8 @@ class ProGateway:
                 writer = self.writer
                 if writer is None or writer.is_closing():
                     raise HomeAssistantError('Yeelight Pro gateway is reconnecting; command not sent')
+                if future is not None:
+                    self._msgs[cid], self._methods[cid] = future, method
                 writer.write(json.dumps(dat, ensure_ascii=False).encode() + MSG_SPLIT)
                 sent = True
                 await writer.drain()
@@ -257,6 +262,8 @@ class ProGateway:
         finally:
             self._msgs.pop(cid, None)
             self._methods.pop(cid, None)
+            if future is not None and future.done() and not future.cancelled():
+                future.exception()
 
     async def topology(self, wait_result=False):
         method = 'device_get.topology' if self.pid == PID_WIFI_PANEL else 'gateway_get.topology'

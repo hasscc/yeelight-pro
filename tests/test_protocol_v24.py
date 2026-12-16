@@ -386,10 +386,35 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.g.writer = None
         self.assertFalse(entity.is_on)
 
+    async def test_send_disconnect_while_waiting_lock_leaves_no_unretrieved_future(self):
+        await self.g.connect()
+        errors = []
+        loop = asyncio.get_running_loop()
+        orig_handler = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, ctx: errors.append(ctx))
+        try:
+            async with self.g._write_lock:
+                task = asyncio.create_task(self.g.send(
+                    'gateway_set.prop', nodes=[{'id': 42, 'nt': 2, 'set': {'p': True}}]))
+                await asyncio.sleep(0)
+                await self.g._disconnect()
+            with self.assertRaises(HomeAssistantError) as ctx:
+                await task
+            self.assertIn('not sent', str(ctx.exception))
+            import gc
+            gc.collect()
+            self.assertEqual(errors, [])
+        finally:
+            loop.set_exception_handler(orig_handler)
+
     async def test_malformed_node_id_is_ignored(self):
-        await self.g.on_message({'method': 'gateway_post.topology', 'nodes': [
-            {'id': 'not-a-number', 'nt': 2, 'type': 3}]})
+        await self.g.on_message({
+            'method': 'gateway_post.topology',
+            'nodes': [{'id': 'not-a-number', 'nt': 2, 'type': 3}],
+            'rooms': ['bad', {'id': 'bad'}, {'id': 7, 'n': 'Study'}],
+        })
         self.assertEqual(len(self.g.devices), 1)  # gateway only
+        self.assertEqual(list(self.g.rooms), [7])
 
     async def test_connection_flag_restored_on_reconnect(self):
         await self.g.connect()
